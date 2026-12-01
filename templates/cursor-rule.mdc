@@ -1,0 +1,18 @@
+---
+description: >-
+  Apply Clean Vibe Coding engineering discipline when planning, implementing,
+  refactoring, debugging, testing, reviewing, or securing code.
+alwaysApply: false
+---
+
+Follow the rules in `AGENTS.md` and the `clean-vibe-coding` skill
+(`.cursor/skills/clean-vibe-coding/SKILL.md` or `.agents/skills/clean-vibe-coding/SKILL.md`):
+
+- Plan before coding on non-trivial tasks: restate requirements, list edge cases
+  (empty, boundary, duplicate/retry, ordering, permissions, failures, hostile input),
+  and state the exact file list plus what will NOT change.
+- Implement one small vertical slice at a time; never refactor outside scope or add
+  dependencies without asking.
+- Enforce layer boundaries (Entry/UI → Validation → Pure Domain/Service → Repository),
+  parameterized queries, server-side auth/ownership checks, and central typed error handling.
+- Run the full test suite and typechecker/linter; never weaken tests to make bugs pass.

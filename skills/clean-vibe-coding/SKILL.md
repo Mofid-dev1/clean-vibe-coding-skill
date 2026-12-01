@@ -1,17 +1,21 @@
 ---
 name: clean-vibe-coding
 description: >-
-  Use this skill whenever planning, writing, modifying, refactoring, debugging,
-  testing, reviewing, or deploying code with AI assistance on any stack
-  (Flutter/Dart, TypeScript/Node, Python, Go, etc.). Enforces a spec-first,
-  small-slice, review-every-diff workflow with guardrails for clean architecture,
-  database integrity, OWASP security, meaningful tests, and pre-deployment checks.
+  Cross-agent software engineering skill (Antigravity, Claude Code, OpenAI Codex,
+  Cursor, GitHub Copilot, Gemini CLI, and any AGENTS.md/SKILL.md agent) for any
+  stack (Flutter/Dart, TypeScript/Node, Python, Go, etc.). Use whenever planning,
+  writing, modifying, refactoring, debugging, testing, reviewing, or deploying
+  code to enforce spec-first vertical slices, clean architecture, database
+  integrity, OWASP security, meaningful tests, and pre-deployment checks.
 ---
 
 # Clean Vibe Coding
 
 **Core Principle:** AI speed with software engineering control. Treat AI-generated code
 as a fast junior draft — never trusted until reviewed, tested, and understood.
+
+Works with any coding agent or IDE (Antigravity, Claude Code, OpenAI Codex, Cursor,
+GitHub Copilot, Gemini CLI, Windsurf, OpenCode) and any programming stack.
 
 ## Five Non-Negotiable Commitments
 
@@ -38,7 +42,7 @@ as a fast junior draft — never trusted until reviewed, tested, and understood.
 | 1 | Requirements & scope | `docs/requirements.md` |
 | 2 | Minimal architecture | `docs/architecture.md` |
 | 3 | Data model & schema | `0001_initial_schema.sql` (numbered migration) |
-| 4 | Repo skeleton & agent rules | `AGENTS.md` / `GEMINI.md` / `CLAUDE.md`, `.env.example`, tooling |
+| 4 | Repo skeleton & agent rules | `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`, `.env.example`, tooling |
 | 5 | Vertical slice roadmap | Ordered slice list (one branch per slice) |
 | 6 | Feature-by-feature build | Small, reviewed commits |
 | 7 | Automated test suite & CI | Unit, real-DB integration/API, few E2E journeys |
@@ -115,7 +119,7 @@ Avoid having one session plan, implement, and approve its own work:
 
 - [architecture-and-clean-code.md](./references/architecture-and-clean-code.md):
   requirements framing, architecture decision matrix, layer/module rules, clean code
-  guardrails, error model, and context engineering (`AGENTS.md` / `GEMINI.md`).
+  guardrails, error model, and context engineering (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`).
 - [database-engineering.md](./references/database-engineering.md):
   schema-first constraints, `ON DELETE` path audits, overflow-safe money types, indexes,
   4-step migrations, transactions, and lease-based SQL job queues.
