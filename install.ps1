@@ -4,6 +4,7 @@
 .EXAMPLE
   .\install.ps1 -Target claude -Scope global
   .\install.ps1 -Target codex -Scope project -ProjectDir "C:\path\to\repo"
+  .\install.ps1 -Target all -Scope project -ProjectDir "C:\path\to\repo" -WithTemplates
   .\install.ps1 -Target all -Scope global
 #>
 param(
@@ -13,7 +14,9 @@ param(
   [ValidateSet('global', 'project')]
   [string]$Scope = 'global',
 
-  [string]$ProjectDir = (Get-Location).Path
+  [string]$ProjectDir = (Get-Location).Path,
+
+  [switch]$WithTemplates
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,4 +70,37 @@ foreach ($Agent in $Selected) {
   }
   Copy-Item -Recurse -Force -Path $SourceDir -Destination $Dest
   Write-Host "[OK] Installed ($Scope) -> $Dest"
+}
+
+if ($WithTemplates) {
+  if ($Scope -ne 'project') {
+    Write-Host "[SKIP] -WithTemplates only applies when -Scope is 'project' (skipped for global scope)."
+  } else {
+    $TemplatesDir = Join-Path $PSScriptRoot 'templates'
+    $TemplateMappings = @(
+      @{ Source = 'AGENTS.md';                Dest = 'AGENTS.md' },
+      @{ Source = 'pull_request_template.md'; Dest = '.github\PULL_REQUEST_TEMPLATE.md' },
+      @{ Source = 'ADR_TEMPLATE.md';          Dest = 'docs\decisions\0000-template.md' },
+      @{ Source = 'SECURITY_CHECKLIST.md';    Dest = 'docs\security-checklist.md' },
+      @{ Source = 'ci-quality-gate.yml';      Dest = '.github\workflows\clean-vibe-gate.yml' }
+    )
+
+    foreach ($Map in $TemplateMappings) {
+      $SrcFile = Join-Path $TemplatesDir $Map.Source
+      $DstFile = Join-Path $ProjectDir $Map.Dest
+
+      if (-not (Test-Path -LiteralPath $SrcFile -PathType Leaf)) {
+        Write-Host "[WARN] Template source not found, skipping -> $SrcFile"
+        continue
+      }
+      if (Test-Path -LiteralPath $DstFile) {
+        Write-Host "[SKIP] Exists (kept unchanged) -> $DstFile"
+        continue
+      }
+      $DstParent = Split-Path -Parent $DstFile
+      New-Item -ItemType Directory -Force -Path $DstParent | Out-Null
+      Copy-Item -LiteralPath $SrcFile -Destination $DstFile
+      Write-Host "[OK] Copied template -> $DstFile"
+    }
+  }
 }

@@ -1,130 +1,137 @@
 ---
 name: clean-vibe-coding
 description: >-
-  Cross-agent software engineering skill (Antigravity, Claude Code, OpenAI Codex,
-  Cursor, GitHub Copilot, Gemini CLI, and any AGENTS.md/SKILL.md agent) for any
-  stack (Flutter/Dart, TypeScript/Node, Python, Go, etc.). Use whenever planning,
-  writing, modifying, refactoring, debugging, testing, reviewing, or deploying
-  code to enforce spec-first vertical slices, clean architecture, database
-  integrity, OWASP security, meaningful tests, and pre-deployment checks.
+  Enterprise and startup software engineering skill for any AI coding agent
+  (Antigravity, Claude Code, OpenAI Codex, Cursor, GitHub Copilot, Gemini CLI,
+  OpenCode, Windsurf) and any stack (TypeScript/Node, Flutter/Dart, Python, Go).
+  Enforces spec-first vertical slices, small reviewable PRs (<=250 LOC), clean
+  architecture, database integrity, OWASP security, observability, meaningful
+  tests, automated PR health checks, and tiered Startup/Growth/Enterprise gates.
 ---
 
-# Clean Vibe Coding
+# Clean Vibe Coding (v2.0 — Startup & Enterprise Edition)
 
 **Core Principle:** AI speed with software engineering control. Treat AI-generated code
-as a fast junior draft — never trusted until reviewed, tested, and understood.
-
-Works with any coding agent or IDE (Antigravity, Claude Code, OpenAI Codex, Cursor,
-GitHub Copilot, Gemini CLI, Windsurf, OpenCode) and any programming stack.
+as a fast junior draft — never merged until reviewed, tested, verified, and understood.
 
 ## Five Non-Negotiable Commitments
 
-1. Decide **what** to build (and what is out of scope) in writing before generating code.
-2. Keep human ownership of architecture, boundaries, and the data model.
-3. Read every changed file and diff before accepting or committing.
-4. Run automated tests and review the tests themselves for real coverage.
-5. Never commit a line you cannot explain.
+1. Decide **what** to build — and what is **out of scope** — in writing before coding.
+2. Keep human ownership of architecture, module boundaries, and the data model.
+3. Read every changed line (`git diff`) and keep PRs small enough to review thoroughly.
+4. Run automated tests and verify the tests themselves catch real failures.
+5. Never commit code you cannot explain or operate in production.
 
-## Essential vs. Scale-Dependent (YAGNI)
+## Tiered Adoption Profiles (Zero Bloat for Startups, Full Rigor for Enterprise)
 
-- **Essential (every shipped project):** written requirements & acceptance criteria,
-  input validation, server-side authorization, parameterized queries, numbered migrations,
-  automated tests, secrets hygiene, small commits, error handling, and tested backups.
-- **Scale-Dependent (defer until proven need):** microservices, message brokers, caching
-  layers, event sourcing, complex RBAC matrices, Kubernetes, multi-region setups.
-- **YAGNI test:** *"Which concrete requirement fails without this?"* If the answer is
-  "it might scale later" or "it's best practice", leave it out.
+Match governance to project stage — never over-engineer early, never under-protect real data:
+
+| Profile | Target | Mandatory Controls |
+|---|---|---|
+| **Tier 1: Startup / Solo** | 1–3 engineers (MVP) | Spec + out-of-scope, modular monolith, schema constraints & migrations, 5 OWASP request gates, PRs `<=250` LOC, real-DB tests, `pr-health-check`, structured JSON logs + `/healthz` + outbound timeouts, tested backups |
+| **Tier 2: Growth Team** | 4–25 engineers | All Tier 1 + PR template & Reviewer Focus Guide, Conventional Comments, `CODEOWNERS`, ADRs (`docs/decisions/`), centralized logs (`request_id`/`trace_id`) + RED metrics, `/readyz` checks, `Idempotency-Key` & `SIGTERM` shutdown, CI PR gate |
+| **Tier 3: Enterprise / Regulated** | 26+ engineers or SOC 2 / ISO / HIPAA / PCI | All Tier 2 + data classification & PII redaction, immutable audit trails, SBOM + SCA + SAST + pinned CI action SHAs, full OpenTelemetry + SLO burn-rate alerts, canary/rollback runbooks, blameless postmortems |
+
+**YAGNI Test:** *"Which concrete requirement fails without this?"* If the answer is
+"it might scale later" or "best practice", defer it until measured need proves it.
 
 ## New Project Lifecycle (10 Stages)
 
 | # | Stage | Primary Artifact |
 |---|---|---|
 | 1 | Requirements & scope | `docs/requirements.md` |
-| 2 | Minimal architecture | `docs/architecture.md` |
+| 2 | Minimal architecture | `docs/architecture.md` + initial ADRs in `docs/decisions/` |
 | 3 | Data model & schema | `0001_initial_schema.sql` (numbered migration) |
-| 4 | Repo skeleton & agent rules | `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`, `.env.example`, tooling |
-| 5 | Vertical slice roadmap | Ordered slice list (one branch per slice) |
-| 6 | Feature-by-feature build | Small, reviewed commits |
-| 7 | Automated test suite & CI | Unit, real-DB integration/API, few E2E journeys |
-| 8 | Independent code review | Fresh-context review report & targeted fixes |
-| 9 | Security review | Audit findings + `docs/security-checklist.md` |
-| 10 | Checklist-gated deployment | Live service, verified backups, rollback plan |
+| 4 | Repo skeleton, rules & CI | `AGENTS.md` / `CLAUDE.md`, `.env.example`, `.github/workflows/` |
+| 5 | Vertical slice roadmap | Ordered slice plan (one focused branch/PR per slice) |
+| 6 | Feature-by-feature build | Small reviewed commits (`<=250` LOC target) |
+| 7 | Automated test suite & CI | Unit, real-DB integration/API, contract, few E2E journeys |
+| 8 | Independent code review | Fresh-context review using Conventional Comments |
+| 9 | Security & ops readiness | OWASP audit + `docs/security-checklist.md` + health/logging |
+| 10 | Checklist-gated release | Backed-up migration, progressive deploy, verified rollback |
 
 ## Per-Feature 12-Step Delivery Loop
 
 ### Before Writing Code (Steps 1–5)
-1. **Define the feature:** user story, observable Given/When/Then acceptance criteria
-   (including permission and idempotency cases), and an explicit **out-of-scope** list.
-2. **Restate & verify:** restate requirements in plain terms and flag contradictions.
+1. **Define the feature:** user story, Given/When/Then acceptance criteria (including
+   permission and idempotency cases), and an explicit **out-of-scope** list.
+2. **Restate & verify:** restate requirements cleanly and surface contradictions.
 3. **Enumerate edge cases (7 categories):** empty states, boundaries, duplicates/retries,
-   ordering/timing, permissions, external failures, and hostile input. Ask the user on
-   any product decision — do not guess.
-4. **Propose the plan:** exact files to create/modify, function signatures, migration
-   steps, tests to write, and explicitly what will **not** change.
+   ordering/timing, permissions, external failures, and hostile input. Ask on product
+   decisions — never guess.
+4. **Propose the plan:** exact files to touch, function signatures, migration plan,
+   tests to write, and explicitly what will **not** change. Split any plan exceeding ~400 LOC.
 5. **Get approval:** wait for user sign-off. *(Skip formal planning only for trivial,
-   unambiguous edits such as a typo fix.)*
+   unambiguous edits such as typos.)*
 
-### Build & Verify (Steps 6–12)
-6. **Implement one vertical slice:** work on a fresh branch/session and edit only the
-   approved files.
-7. **Walk through the diff:** review every changed line.
-   - Before committing: inspect `git status` and `git diff`.
-   - For a finished branch: inspect `git diff main...HEAD`.
-8. **Run full verification:** execute the entire test suite, typechecker, and linter.
-   Never weaken or edit tests to hide a production bug.
-9. **Review database migrations:** read migrations line-by-line (additive, lock-safe,
-   reversible steps). Never apply schema changes via ad hoc SQL.
-10. **Run a security pass:** verify authentication, authorization/ownership, validation,
-    and error/log hygiene (see `./references/security-and-testing.md`).
-11. **Commit the focused slice:** commit before risky AI edits and after every green,
-    reviewed slice.
-12. **Sync documentation:** update `docs/` and project rules files only for what changed.
+### Build, Verify & Ship (Steps 6–12)
+6. **Implement one vertical slice:** fresh branch/task, touching only approved files.
+7. **Self-review & run PR health check:** inspect `git status` + `git diff` (or
+   `git diff main...HEAD` for committed branches) and run
+   [pr-health-check.ps1](./scripts/pr-health-check.ps1) /
+   [pr-health-check.sh](./scripts/pr-health-check.sh).
+8. **Run full verification:** full test suite, typecheck, and linter. Never edit or
+   weaken tests to hide a production bug.
+9. **Review migrations:** read line-by-line (additive, lock-safe, reversible steps).
+   Never modify applied migrations or run ad hoc DDL.
+10. **Run security & resilience pass:** auth/ownership, schema validation, explicit
+    timeouts, structured PII-free logs, and no leaked internals.
+11. **Commit & prepare reviewable PR:** one logical change per commit/PR with a clear
+    Reviewer Focus Guide (never mix features, refactors, and migrations).
+12. **Sync documentation:** update `docs/`, ADRs, and rules files only for what changed.
 
-## Coding Guardrails
+## Non-Negotiable Guardrails
 
-- **Search before writing:** reuse existing helpers/modules; extract a new abstraction
-  only after a clear real recurrence (rule of three).
-- **Respect layer boundaries** (adapted to the stack): Entry/Route/UI → Schema Validation
-  → Pure Domain/Service logic (no HTTP/UI imports) → Data/Repository (queries only).
-- **Strict scope:** no new dependencies, no unsolicited refactors, and no edits outside
-  the approved file list. List target files before editing; stop and ask if another file
-  must change.
-- **Explicit errors:** use typed domain errors handled in one central handler (`400`,
-  `401`, `403`, `404`, `409`, generic `500`). Never leave empty `catch` blocks, never
-  expose stack traces or DB internals, and never log secrets or PII.
-- **Safe Git rollback:** `git restore .` only reverts **tracked** files. Always check
-  `git status` and preview untracked files with `git clean -fdn` before removing them.
-- **Evidence over assumptions:** verify by running commands; report `PASS`, `FAIL`, or
-  `CANNOT VERIFY` with concrete evidence.
+- **Search before writing:** reuse existing helpers; abstract only after a real third recurrence.
+- **Strict layer separation:** Entry/Route/UI → Schema Validation → Pure Domain/Service
+  (no HTTP/UI imports) → Data/Repository (parameterized queries only).
+- **Strict scope:** no unrequested refactors, no new dependencies without justification,
+  no edits outside approved files. Stop and ask if another file must change.
+- **Explicit errors & resilience:** central typed errors (`400`, `401`, `403`, `404`,
+  `409`, generic `500`), zero empty `catch` blocks, explicit timeouts on all outbound I/O.
+- **Safe Git rollback:** `git restore .` reverts **tracked** files only; always check
+  `git status` and preview untracked files via `git clean -fdn` before removing.
+- **Evidence over claims:** verify by running commands; report `PASS`, `FAIL`, or
+  `CANNOT VERIFY` with exact file:line or command output.
 
 ## Stop & Reset Triggers
 
-Immediately stop, revert to the last known-good commit, narrow scope, and restart fresh
-whenever:
-- The same bug fails to resolve after two attempts and the diff keeps growing.
-- Files outside the agreed plan are modified.
-- Unrequested dependencies, wrappers, or configs appear.
-- Any part of the diff cannot be clearly explained.
+Stop immediately, revert to the last green commit, narrow scope, and restart fresh when:
+- The same bug fails to fix twice and the diff keeps expanding.
+- Files outside the agreed plan are modified or PR size blows past the review budget.
+- Unrequested dependencies, wrappers, or abstractions appear.
+- Any line in the diff cannot be explained clearly.
 
 ## Role Separation
 
-Avoid having one session plan, implement, and approve its own work:
-- **Planner (read-only):** turns specs into a scoped plan and surfaces risks.
+Never let a single session plan, write, and approve its own work:
+- **Planner (read-only):** turns specs into a scoped plan and surfaces edge cases/risks.
 - **Implementer:** builds one approved slice and runs tests without expanding scope.
-- **Reviewer / Security Auditor (fresh session or read-only subagent):** inspects the
-  diff and acceptance criteria for bugs, security gaps, weak tests, and scope creep
-  without editing files or nitpicking style.
+- **Reviewer / Security Auditor (fresh session or read-only subagent):** inspects diff
+  and criteria using `[BLOCKER] / [MAJOR] / [MINOR] / [NIT]` without editing files.
 
-## Reference Guides (Load on Demand)
+## Reference Guides & Scripts (Load on Demand)
 
 - [architecture-and-clean-code.md](./references/architecture-and-clean-code.md):
-  requirements framing, architecture decision matrix, layer/module rules, clean code
-  guardrails, error model, and context engineering (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`).
+  requirements framing, architecture decision matrix, module boundaries, clean code,
+  error model, and context engineering (`AGENTS.md` / `CLAUDE.md`).
+- [code-review-and-maintainability.md](./references/code-review-and-maintainability.md):
+  PR size budgets (`<=250` LOC), Conventional Comments, AI diff-smell checklist,
+  tech-debt governance, Strangler Fig, feature-flag lifecycles, and ADRs.
 - [database-engineering.md](./references/database-engineering.md):
-  schema-first constraints, `ON DELETE` path audits, overflow-safe money types, indexes,
-  4-step migrations, transactions, and lease-based SQL job queues.
+  schema-first constraints, `ON DELETE` path audits, overflow-safe `bigint` money,
+  indexes, 4-step migrations, atomic transactions, and lease-based SQL job queues.
 - [security-and-testing.md](./references/security-and-testing.md):
-  OWASP Top 10:2025 pitfalls, 5 request security gates, auth/session/CSRF/SQLi hardening,
-  testing pyramid, test review checklist, and 20-item pre-deployment gate.
+  OWASP Top 10:2025, 5 security gates, Enterprise compliance (PII/SBOM/SAST/audit logs),
+  test pyramid, mutation checks, and 20-item pre-deployment gate.
+- [operations-and-reliability.md](./references/operations-and-reliability.md):
+  3-tier adoption matrix, OpenTelemetry/structured logging, `/healthz` & `/readyz`,
+  graceful shutdown, timeouts/retries/idempotency, SLOs, and blameless postmortems.
+- [stack-playbooks.md](./references/stack-playbooks.md):
+  concrete idioms for TypeScript/Node/React, Flutter/Dart, Python/FastAPI, and Go.
 - [prompts-and-antipatterns.md](./references/prompts-and-antipatterns.md):
-  17 AI-assisted coding anti-patterns, 6-part prompt anatomy, and 12 reusable prompts.
+  20 AI-assisted coding anti-patterns, 6-part prompt anatomy, and 16 reusable prompts.
+- Executable checks: [pr-health-check.ps1](./scripts/pr-health-check.ps1) ·
+  [pr-health-check.sh](./scripts/pr-health-check.sh) ·
+  [validate-skill.ps1](./scripts/validate-skill.ps1) ·
+  [validate-skill.sh](./scripts/validate-skill.sh)

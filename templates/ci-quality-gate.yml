@@ -1,0 +1,58 @@
+# Clean Vibe Coding — PR Quality Gate
+# Copy to: .github/workflows/clean-vibe-gate.yml
+# Runs zero-dependency PR health checks (diff budget, immutable migrations,
+# secrets/.env guard, dependency audit, debug/risky patterns, test hygiene).
+
+name: Clean Vibe PR Quality Gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-vibe-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-health-check:
+    name: PR Health Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Clean Vibe PR Health Check
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+
+          SCRIPT=""
+          for candidate in \
+            ".agents/skills/clean-vibe-coding/scripts/pr-health-check.sh" \
+            ".claude/skills/clean-vibe-coding/scripts/pr-health-check.sh" \
+            ".github/skills/clean-vibe-coding/scripts/pr-health-check.sh" \
+            ".cursor/skills/clean-vibe-coding/scripts/pr-health-check.sh" \
+            ".gemini/skills/clean-vibe-coding/scripts/pr-health-check.sh" \
+            ".opencode/skills/clean-vibe-coding/scripts/pr-health-check.sh" \
+            "skills/clean-vibe-coding/scripts/pr-health-check.sh" \
+            "scripts/pr-health-check.sh"; do
+            if [[ -f "${candidate}" ]]; then
+              SCRIPT="${candidate}"
+              break
+            fi
+          done
+
+          if [[ -z "${SCRIPT}" ]]; then
+            echo "Error: pr-health-check.sh not found in standard skill or scripts directories." >&2
+            echo "Install the clean-vibe-coding skill into this repository (project scope) or copy scripts/pr-health-check.sh." >&2
+            exit 1
+          fi
+
+          echo "Using script: ${SCRIPT}"
+          bash "${SCRIPT}" --base "origin/${BASE_REF}"

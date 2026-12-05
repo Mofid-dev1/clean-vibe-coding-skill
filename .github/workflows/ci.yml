@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate Skill & Installers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate skill package (validate-skill.sh)
+        run: bash skills/clean-vibe-coding/scripts/validate-skill.sh
+
+      - name: Check Bash script syntax (bash -n)
+        run: |
+          set -euo pipefail
+          bash -n install.sh
+          bash -n skills/clean-vibe-coding/scripts/pr-health-check.sh
+          bash -n skills/clean-vibe-coding/scripts/validate-skill.sh
+          echo "[OK] All .sh scripts passed bash -n syntax validation"
+
+      - name: Validate PowerShell scripts (AST parse & validate-skill.ps1)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $psFiles = @(
+            'install.ps1',
+            'skills/clean-vibe-coding/scripts/pr-health-check.ps1',
+            'skills/clean-vibe-coding/scripts/validate-skill.ps1'
+          )
+          foreach ($file in $psFiles) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "$file : $_" }
+              exit 1
+            }
+            Write-Host "[OK] PowerShell AST valid: $file"
+          }
+          & pwsh -NoProfile -File skills/clean-vibe-coding/scripts/validate-skill.ps1
+
+      - name: Test install.sh (--target all --scope project)
+        run: |
+          set -euo pipefail
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+
+          bash install.sh --target all --scope project --project-dir "${TMPDIR}"
+
+          EXPECTED_DIRS=(
+            ".agents/skills/clean-vibe-coding"
+            ".claude/skills/clean-vibe-coding"
+            ".cursor/skills/clean-vibe-coding"
+            ".github/skills/clean-vibe-coding"
+            ".gemini/skills/clean-vibe-coding"
+            ".opencode/skills/clean-vibe-coding"
+          )
+
+          for dir in "${EXPECTED_DIRS[@]}"; do
+            if [[ ! -f "${TMPDIR}/${dir}/SKILL.md" ]]; then
+              echo "Error: Missing expected SKILL.md in ${TMPDIR}/${dir}" >&2
+              exit 1
+            fi
+            if [[ ! -f "${TMPDIR}/${dir}/scripts/pr-health-check.sh" ]]; then
+              echo "Error: Missing expected scripts/pr-health-check.sh in ${TMPDIR}/${dir}" >&2
+              exit 1
+            fi
+            if [[ ! -f "${TMPDIR}/${dir}/scripts/validate-skill.sh" ]]; then
+              echo "Error: Missing expected scripts/validate-skill.sh in ${TMPDIR}/${dir}" >&2
+              exit 1
+            fi
+            echo "[OK] Verified ${dir}"
+          done
+
+      - name: Test install.sh (--with-templates non-destructive copy)
+        run: |
+          set -euo pipefail
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+
+          # Pre-create AGENTS.md with custom sentinel content to verify non-destructive skip
+          printf 'CUSTOM_SENTINEL\n' > "${TMPDIR}/AGENTS.md"
+
+          bash install.sh --target claude --scope project --project-dir "${TMPDIR}" --with-templates
+
+          if [[ "$(cat "${TMPDIR}/AGENTS.md")" != "CUSTOM_SENTINEL" ]]; then
+            echo "Error: --with-templates overwrote existing AGENTS.md!" >&2
+            exit 1
+          fi
+          if [[ ! -f "${TMPDIR}/.github/workflows/clean-vibe-gate.yml" ]]; then
+            echo "Error: Missing .github/workflows/clean-vibe-gate.yml after --with-templates" >&2
+            exit 1
+          fi
+          echo "[OK] Verified --with-templates non-destructive template installation"

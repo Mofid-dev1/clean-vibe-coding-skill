@@ -5,19 +5,22 @@ set -euo pipefail
 # Usage:
 #   ./install.sh --target claude --scope global
 #   ./install.sh --target codex --scope project --project-dir /path/to/repo
+#   ./install.sh --target all --scope project --project-dir /path/to/repo --with-templates
 #   ./install.sh --target all --scope global
 
 TARGET="all"
 SCOPE="global"
 PROJECT_DIR="$(pwd)"
+WITH_TEMPLATES=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target|-t) TARGET="$2"; shift 2 ;;
     --scope|-s) SCOPE="$2"; shift 2 ;;
     --project-dir|-p) PROJECT_DIR="$2"; shift 2 ;;
+    --with-templates) WITH_TEMPLATES=1; shift ;;
     --help|-h)
-      echo "Usage: $0 [--target antigravity|claude|codex|cursor|copilot|gemini|agents|opencode|all] [--scope global|project] [--project-dir DIR]"
+      echo "Usage: $0 [--target antigravity|claude|codex|cursor|copilot|gemini|agents|opencode|all] [--scope global|project] [--project-dir DIR] [--with-templates]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -81,3 +84,34 @@ for agent in "${AGENTS[@]}"; do
   cp -R "${SOURCE_DIR}" "${DEST}"
   echo "[OK] Installed (${SCOPE}) -> ${DEST}"
 done
+
+copy_template_if_missing() {
+  local src_rel="$1"
+  local dst_rel="$2"
+  local src_file="${SCRIPT_DIR}/templates/${src_rel}"
+  local dst_file="${PROJECT_DIR}/${dst_rel}"
+
+  if [[ ! -f "${src_file}" ]]; then
+    echo "[WARN] Template source not found, skipping -> ${src_file}"
+    return 0
+  fi
+  if [[ -e "${dst_file}" ]]; then
+    echo "[SKIP] Exists (kept unchanged) -> ${dst_file}"
+    return 0
+  fi
+  mkdir -p "$(dirname "${dst_file}")"
+  cp "${src_file}" "${dst_file}"
+  echo "[OK] Copied template -> ${dst_file}"
+}
+
+if [[ "${WITH_TEMPLATES}" -eq 1 ]]; then
+  if [[ "${SCOPE}" != "project" ]]; then
+    echo "[SKIP] --with-templates only applies when --scope is 'project' (skipped for global scope)."
+  else
+    copy_template_if_missing "AGENTS.md" "AGENTS.md"
+    copy_template_if_missing "pull_request_template.md" ".github/PULL_REQUEST_TEMPLATE.md"
+    copy_template_if_missing "ADR_TEMPLATE.md" "docs/decisions/0000-template.md"
+    copy_template_if_missing "SECURITY_CHECKLIST.md" "docs/security-checklist.md"
+    copy_template_if_missing "ci-quality-gate.yml" ".github/workflows/clean-vibe-gate.yml"
+  fi
+fi

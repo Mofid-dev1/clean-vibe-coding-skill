@@ -189,6 +189,61 @@ command output) for every item. Block release on any `FAIL`.
 
 ### Safe Release Sequence
 1. Prepare production environment & unique secrets → 2. Take & verify a backup →
-3. Run reviewed migrations as an explicit pre-deploy step → 4. Deploy & check `/health` →
+3. Run reviewed migrations as an explicit pre-deploy step → 4. Deploy & check `/healthz` & `/readyz` →
 5. Smoke-test the critical user journey → 6. Verify monitoring & alerts →
 7. Confirm rollback instructions → 8. Tag the release and sync `docs/`.
+
+---
+
+## 6. Enterprise & Compliance Extensions
+
+Adopt these additional controls for Growth teams handling sensitive customer data and
+for Enterprise or regulated workloads (SOC 2, ISO 27001, GDPR, HIPAA, PCI-DSS).
+
+### Data Classification & PII Handling
+Classify every table, file bucket, and API payload explicitly so handling rules are unambiguous:
+
+| Tier | Examples | Required Controls |
+|---|---|---|
+| **Public** | Marketing copy, public catalog items | Integrity checks; standard CDN/HTTP caching |
+| **Internal** | Operational metrics, non-sensitive config | Auth required; no public exposure |
+| **Confidential** | User emails, billing addresses, private workspace docs | Encrypted in transit & at rest; strict RBAC/ownership; log redaction |
+| **Restricted** | Credentials, payment/tax IDs, health records, keys | Field-level encryption/tokenization, KMS rotation, immutable audit logs, explicit retention/deletion |
+
+- **Encryption:** enforce TLS 1.2+ (prefer TLS 1.3 with HSTS) for all external and
+  service-to-service traffic; enable encryption at rest using provider KMS-managed keys
+  with scheduled rotation for databases, backups, and object storage.
+- **Data minimization & retention:** collect only fields required for the feature; define
+  per-table retention windows (TTL, archival, or anonymization jobs) and support user
+  export/deletion workflows cleanly (including backups/logs policy).
+
+### Supply-Chain & CI Security Controls
+- **SBOM generation:** produce a machine-readable Software Bill of Materials (CycloneDX
+  or SPDX) on every release build and attach it to the release artifact.
+- **SCA & SAST in CI:** run automated Software Composition Analysis (dependency
+  vulnerability + license checks) and Static Application Security Testing on pull requests;
+  fail builds on unwaived Critical/High findings.
+- **Secret scanning:** enforce secret detection both locally (pre-commit hook) and in CI
+  across full diffs to block credentials before merge.
+- **Pinned CI dependencies (Enterprise):** pin third-party CI actions (e.g., GitHub Actions)
+  to immutable 40-character commit SHAs and pin container base images by digest (`@sha256:...`),
+  never floating tags like `@main` or `:latest`.
+
+### Audit Logging for Regulated Workloads
+Emit tamper-evident, append-only audit records (stored separately from ephemeral debug logs)
+for all security-sensitive actions: authentication events, MFA/password changes, role or
+permission grants/revocations, admin overrides, API key/secret lifecycle events, and
+bulk/sensitive data exports.
+- Every audit entry must capture **who** (`actor_id`, role, tenant), **what** (`action`,
+  `resource_type`, `resource_id`), **when** (UTC timestamp), **where** (source IP,
+  `request_id`/`trace_id`), and **outcome** (`success` / `denied` + reason code).
+- Keep audit logs strictly free of raw secrets, tokens, and unnecessary PII payloads, and
+  enforce retention windows matching applicable compliance requirements.
+
+### Contract & Performance Testing
+- **Contract testing:** for APIs consumed by multiple teams, mobile clients, or external
+  integrators, validate OpenAPI/JSON Schema contracts in CI (schema diff + consumer/provider
+  contract tests) to catch breaking payload or status-code regressions before merge.
+- **Performance & load baselines:** before making scaling claims or launching high-traffic
+  flows, run repeatable baseline load tests against staging/production-like data volumes
+  and verify p95/p99 latency, error rate, DB connection-pool saturation, and query plans.
