@@ -16,8 +16,14 @@ set -euo pipefail
 BASE_REF=""
 STAGED=0
 MAX_LINES=400
+MAX_LINES_SET=0
 STRICT=0
+STRICT_SET=0
+RUN_LINTERS=0
+RUN_LINTERS_SET=0
 REPO_DIR="$(pwd)"
+CONFIG_LABEL=""
+EXCLUDE_PATHS=()
 
 usage() {
   cat <<'EOF'
@@ -28,6 +34,7 @@ Options:
   --staged             Inspect only staged changes (git diff --cached)
   --max-lines N        Diff size budget ceiling (default: 400)
   --strict             Exit 1 (FAIL) if diff exceeds --max-lines
+  --run-linters        Auto-detect and run installed stack linters/typecheckers
   --repo-dir DIR       Target Git repository directory (default: current dir)
   --help, -h           Show this help message
 EOF
@@ -42,9 +49,11 @@ while [[ $# -gt 0 ]]; do
       STAGED=1; shift ;;
     --max-lines)
       [[ $# -ge 2 ]] || { echo "Error: --max-lines requires an argument" >&2; exit 1; }
-      MAX_LINES="$2"; shift 2 ;;
+      MAX_LINES="$2"; MAX_LINES_SET=1; shift 2 ;;
     --strict)
-      STRICT=1; shift ;;
+      STRICT=1; STRICT_SET=1; shift ;;
+    --run-linters)
+      RUN_LINTERS=1; RUN_LINTERS_SET=1; shift ;;
     --repo-dir)
       [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires an argument" >&2; exit 1; }
       REPO_DIR="$2"; shift 2 ;;
@@ -56,6 +65,47 @@ while [[ $# -gt 0 ]]; do
       exit 1 ;;
   esac
 done
+
+# Optional .cvcrc.json config auto-loading (zero jq dependency; CLI flags override)
+CVC_CONFIG="${REPO_DIR}/.cvcrc.json"
+if [[ -f "${CVC_CONFIG}" ]]; then
+  cfg_flat="$(tr '\r\n' '  ' < "${CVC_CONFIG}")"
+  cfg_mode="$(printf '%s' "${cfg_flat}" | grep -Eo '"mode"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | sed -E 's/.*"([^"]*)"$/\1/' | tr '[:upper:]' '[:lower:]' || true)"
+  [[ -n "${cfg_mode}" ]] || cfg_mode="solo"
+
+  if [[ "${MAX_LINES_SET}" -eq 0 ]]; then
+    cfg_max="$(printf '%s' "${cfg_flat}" | grep -Eo '"maxPrLines"[[:space:]]*:[[:space:]]*[0-9]+' | head -n1 | sed -E 's/.*:[[:space:]]*([0-9]+)$/\1/' || true)"
+    if [[ "${cfg_max}" =~ ^[0-9]+$ ]] && [[ "${cfg_max}" -ge 1 ]]; then
+      MAX_LINES="${cfg_max}"
+    fi
+  fi
+
+  if [[ "${STRICT_SET}" -eq 0 ]]; then
+    cfg_strict="$(printf '%s' "${cfg_flat}" | grep -Eo '"strict"[[:space:]]*:[[:space:]]*(true|false)' | head -n1 | sed -E 's/.*:[[:space:]]*(true|false)$/\1/' || true)"
+    if [[ "${cfg_strict}" == "true" || "${cfg_mode}" == "enterprise" ]]; then
+      STRICT=1
+    fi
+  fi
+
+  if [[ "${RUN_LINTERS_SET}" -eq 0 ]]; then
+    cfg_linters="$(printf '%s' "${cfg_flat}" | grep -Eo '"runLinters"[[:space:]]*:[[:space:]]*(true|false)' | head -n1 | sed -E 's/.*:[[:space:]]*(true|false)$/\1/' || true)"
+    if [[ "${cfg_linters}" == "true" ]]; then
+      RUN_LINTERS=1
+    fi
+  fi
+
+  cfg_excl_block="$(printf '%s' "${cfg_flat}" | grep -Eo '"excludePaths"[[:space:]]*:[[:space:]]*\[[^]]*\]' | head -n1 || true)"
+  if [[ -n "${cfg_excl_block}" ]]; then
+    while IFS= read -r ex_item; do
+      ex_clean="${ex_item#\"}"
+      ex_clean="${ex_clean%\"}"
+      ex_clean="${ex_clean#./}"
+      [[ -n "${ex_clean}" && "${ex_clean}" != "excludePaths" ]] && EXCLUDE_PATHS+=("${ex_clean}")
+    done < <(printf '%s' "${cfg_excl_block}" | sed -E 's/^"excludePaths"[[:space:]]*:[[:space:]]*//' | grep -Eo '"[^"]+"' || true)
+  fi
+
+  CONFIG_LABEL=".cvcrc.json (mode=${cfg_mode})"
+fi
 
 if ! [[ "${MAX_LINES}" =~ ^[0-9]+$ ]] || [[ "${MAX_LINES}" -lt 1 ]]; then
   echo "Error: --max-lines must be a positive integer." >&2
@@ -235,7 +285,17 @@ while IFS="${TAB}" read -r added_str removed_str path_col rest_col; do
   if [[ "${added_str}" =~ ^[0-9]+$ ]]; then a="${added_str}"; fi
   if [[ "${removed_str}" =~ ^[0-9]+$ ]]; then r="${removed_str}"; fi
 
-  if is_lockfile "${file_path}"; then
+  is_excluded=0
+  norm_fp="${file_path#./}"
+  if [[ ${#EXCLUDE_PATHS[@]} -gt 0 ]]; then
+    for ex_prefix in "${EXCLUDE_PATHS[@]}"; do
+      case "${norm_fp}" in
+        "${ex_prefix}"|"${ex_prefix}/"*|"${ex_prefix}"*) is_excluded=1; break ;;
+      esac
+    done
+  fi
+
+  if is_lockfile "${file_path}" || [[ "${is_excluded}" -eq 1 ]]; then
     LOCKFILES_SKIPPED=$((LOCKFILES_SKIPPED + 1))
   else
     TOTAL_ADDED=$((TOTAL_ADDED + a))
@@ -465,11 +525,40 @@ scan_risky_pattern "innerHTML assignment" "^[^${TAB}]*${TAB}.*innerHTML[[:space:
 scan_risky_pattern "eval(" "^[^${TAB}]*${TAB}.*(${TAB}|[^[:alnum:]_])eval\(" "${WORK_DIR}/added_code.tsv"
 scan_risky_pattern "empty catch block" "^[^${TAB}]*${TAB}.*catch[[:space:]]*(\([^)]*\))?[[:space:]]*\{[[:space:]]*\}" "${WORK_DIR}/added_code.tsv"
 
-# TypeScript ': any' check restricted to .ts / .tsx files
+# TypeScript ': any' and 'as any' check restricted to .ts / .tsx files
 grep -iE "\.tsx?${TAB}" "${WORK_DIR}/added_code.tsv" > "${WORK_DIR}/added_ts.tsv" 2>/dev/null || true
 if [[ -s "${WORK_DIR}/added_ts.tsv" ]]; then
   scan_risky_pattern "TypeScript ': any'" "^[^${TAB}]*${TAB}.*:[[:space:]]*any([^[:alnum:]_]|$)" "${WORK_DIR}/added_ts.tsv"
+  scan_risky_pattern "TypeScript 'as any'" "^[^${TAB}]*${TAB}.*(${TAB}|[^[:alnum:]_])as[[:space:]]+any([^[:alnum:]_]|$)" "${WORK_DIR}/added_ts.tsv"
 fi
+
+# Linter / type suppression detectors
+scan_risky_pattern "@ts-ignore/@ts-nocheck suppression" "^[^${TAB}]*${TAB}.*@ts-(ignore|nocheck)([^[:alnum:]_]|$)" "${WORK_DIR}/added_code.tsv"
+scan_risky_pattern "eslint-disable suppression" "^[^${TAB}]*${TAB}.*(${TAB}|[^[:alnum:]_])eslint-disable([^[:alnum:]_]|$)" "${WORK_DIR}/added_code.tsv"
+
+grep -iE "\.dart${TAB}" "${WORK_DIR}/added_code.tsv" > "${WORK_DIR}/added_dart.tsv" 2>/dev/null || true
+if [[ -s "${WORK_DIR}/added_dart.tsv" ]]; then
+  scan_risky_pattern "Dart // ignore suppression" "^[^${TAB}]*${TAB}.*//[[:space:]]*ignore(_for_file)?:" "${WORK_DIR}/added_dart.tsv"
+fi
+
+grep -iE "\.py${TAB}" "${WORK_DIR}/added_code.tsv" > "${WORK_DIR}/added_py.tsv" 2>/dev/null || true
+if [[ -s "${WORK_DIR}/added_py.tsv" ]]; then
+  scan_risky_pattern "Python # type: ignore / # noqa suppression" "^[^${TAB}]*${TAB}.*#[[:space:]]*(type:[[:space:]]*ignore|noqa)([^[:alnum:]_]|$)" "${WORK_DIR}/added_py.tsv"
+fi
+
+# Orphan TODO/FIXME without issue ID like TODO(#123) or TODO(PROJ-123)
+TODO_MATCHES="$(grep -E "^[^${TAB}]*${TAB}.*(${TAB}|[^[:alnum:]_])(TODO|FIXME)([^[:alnum:]_]|$)" "${WORK_DIR}/added_code.tsv" 2>/dev/null || true)"
+if [[ -n "${TODO_MATCHES}" ]]; then
+  printf '%s\n' "${TODO_MATCHES}" | while IFS="${TAB}" read -r f content; do
+    [[ -n "${f}" ]] || continue
+    if ! printf '%s' "${content}" | grep -E "(TODO|FIXME)[[:space:]]*\([[:space:]]*(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)[[:space:]]*\)" >/dev/null 2>&1; then
+      printf '%s: orphan TODO/FIXME without issue ID\n' "${f}" >> "${RISKY_RAW}"
+    fi
+  done
+fi
+
+# Deep nesting hint (>= 16 leading spaces or >= 4 leading tabs in added code lines)
+scan_risky_pattern "deep nesting (>= 4 levels)" "^[^${TAB}]*${TAB}(${TAB}${TAB}${TAB}${TAB}+|                +)[^[:space:]]" "${WORK_DIR}/added_code.tsv"
 
 if [[ -s "${RISKY_RAW}" ]]; then
   risky_total="$(wc -l < "${RISKY_RAW}" | tr -d ' ')"
@@ -557,10 +646,86 @@ else
 fi
 
 # -----------------------------------------------------------------------------
+# Check 7: Optional Auto-Detected Stack Linters / Typecheckers (--run-linters)
+# -----------------------------------------------------------------------------
+if [[ "${RUN_LINTERS}" -eq 1 ]]; then
+  LINTER_FAIL="${WORK_DIR}/linter_fail.txt"
+  LINTER_WARN="${WORK_DIR}/linter_warn.txt"
+  LINTER_PASS="${WORK_DIR}/linter_pass.txt"
+  : > "${LINTER_FAIL}"
+  : > "${LINTER_WARN}"
+  : > "${LINTER_PASS}"
+
+  run_stack_tool() {
+    local label="$1"
+    shift
+    local out_file="${WORK_DIR}/tool_out.txt"
+    if (cd "${REPO_DIR}" && "$@" >"${out_file}" 2>&1); then
+      printf '%s\n' "${label}" >> "${LINTER_PASS}"
+    else
+      local snippet
+      snippet="$(head -n 3 "${out_file}" | tr '\r\n' '  ' | sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//')"
+      [[ -n "${snippet}" ]] || snippet="non-zero exit"
+      printf '%s failed: %s\n' "${label}" "${snippet}" >> "${LINTER_FAIL}"
+    fi
+  }
+
+  if [[ -f "${REPO_DIR}/tsconfig.json" ]]; then
+    if [[ -x "${REPO_DIR}/node_modules/.bin/tsc" ]]; then
+      run_stack_tool "tsc --noEmit" "${REPO_DIR}/node_modules/.bin/tsc" --noEmit
+    else
+      printf 'tsconfig.json detected but local node_modules/.bin/tsc not installed (skipped)\n' >> "${LINTER_WARN}"
+    fi
+  fi
+
+  if [[ -f "${REPO_DIR}/pubspec.yaml" ]]; then
+    if command -v dart >/dev/null 2>&1; then
+      run_stack_tool "dart analyze" dart analyze
+    else
+      printf 'pubspec.yaml detected but dart not found on PATH (skipped)\n' >> "${LINTER_WARN}"
+    fi
+  fi
+
+  if [[ -f "${REPO_DIR}/pyproject.toml" || -f "${REPO_DIR}/requirements.txt" ]]; then
+    if command -v ruff >/dev/null 2>&1; then
+      run_stack_tool "ruff check ." ruff check .
+    else
+      printf 'Python manifest detected but ruff not found on PATH (skipped)\n' >> "${LINTER_WARN}"
+    fi
+  fi
+
+  if [[ -f "${REPO_DIR}/go.mod" ]]; then
+    if command -v go >/dev/null 2>&1; then
+      run_stack_tool "go vet ./..." go vet ./...
+    else
+      printf 'go.mod detected but go not found on PATH (skipped)\n' >> "${LINTER_WARN}"
+    fi
+  fi
+
+  LINTER_DETAILS="${WORK_DIR}/linter_details.txt"
+  cat "${LINTER_FAIL}" "${LINTER_WARN}" > "${LINTER_DETAILS}"
+
+  if [[ -s "${LINTER_FAIL}" ]]; then
+    lf_count="$(wc -l < "${LINTER_FAIL}" | tr -d ' ')"
+    record_check "Stack Linters" "FAIL" "${lf_count} stack linter(s) failed" "${LINTER_DETAILS}"
+  elif [[ -s "${LINTER_WARN}" && ! -s "${LINTER_PASS}" ]]; then
+    record_check "Stack Linters" "WARN" "Detected stack tool(s) unavailable on PATH" "${LINTER_WARN}"
+  elif [[ -s "${LINTER_PASS}" ]]; then
+    passed_list="$(paste -sd ', ' "${LINTER_PASS}" 2>/dev/null || tr '\n' ',' < "${LINTER_PASS}" | sed 's/,$//; s/,/, /g')"
+    record_check "Stack Linters" "PASS" "Passed: ${passed_list}" "${LINTER_WARN}"
+  else
+    record_check "Stack Linters" "PASS" "No supported language manifest detected (skipped)"
+  fi
+fi
+
+# -----------------------------------------------------------------------------
 # Render Report
 # -----------------------------------------------------------------------------
 echo ""
 echo "=== Clean Vibe Coding -- PR Health Check ==="
+if [[ -n "${CONFIG_LABEL}" ]]; then
+  echo "Config   : ${CONFIG_LABEL}"
+fi
 echo "Mode     : ${MODE_LABEL}"
 echo "Files    : ${CHANGED_FILE_COUNT} changed (+${TOTAL_ADDED} / -${TOTAL_REMOVED} lines, excluding lockfiles)"
 echo ""

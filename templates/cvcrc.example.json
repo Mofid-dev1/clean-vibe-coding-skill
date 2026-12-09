@@ -1,0 +1,7 @@
+{
+  "mode": "solo",
+  "maxPrLines": 400,
+  "strict": false,
+  "runLinters": false,
+  "excludePaths": []
+}

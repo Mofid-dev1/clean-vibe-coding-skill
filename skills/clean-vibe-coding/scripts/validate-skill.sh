@@ -3,25 +3,28 @@ set -euo pipefail
 
 # Validates the clean-vibe-coding skill package:
 #   1. SKILL.md exists and starts with valid YAML frontmatter containing name: and description:
-#   2. SKILL.md stays concise (<= 220 lines by default) for progressive disclosure
-#   3. Every relative link ./references/... and ./scripts/... in SKILL.md resolves to an existing file
-#   4. Every .sh file has strict Unix LF line endings (zero CR / 0x0D bytes)
+#   2. SKILL.md stays concise (<= 120 lines by default) for token-efficient auto-routing
+#   3. Every relative link in SKILL.md and workflows/*.md resolves to an existing file
+#   4. Every workflow under workflows/*.md stays concise (<= 90 lines by default)
+#   5. Every .sh file has strict Unix LF line endings (zero CR / 0x0D bytes)
 #
 # Usage:
-#   ./validate-skill.sh [--skill-dir DIR] [--max-lines N]
+#   ./validate-skill.sh [--skill-dir DIR] [--max-lines N] [--max-workflow-lines N]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-MAX_LINES=220
+MAX_LINES=120
+MAX_WORKFLOW_LINES=90
 
 usage() {
   cat <<'EOF'
 Usage: validate-skill.sh [OPTIONS]
 
 Options:
-  --skill-dir DIR      Path to the clean-vibe-coding skill directory (default: parent of scripts/)
-  --max-lines N        Maximum allowed lines in SKILL.md (default: 220)
-  --help, -h           Show this help message
+  --skill-dir DIR         Path to the clean-vibe-coding skill directory (default: parent of scripts/)
+  --max-lines N           Maximum allowed lines in SKILL.md (default: 120)
+  --max-workflow-lines N  Maximum allowed lines per workflow file (default: 90)
+  --help, -h              Show this help message
 EOF
 }
 
@@ -33,6 +36,9 @@ while [[ $# -gt 0 ]]; do
     --max-lines)
       [[ $# -ge 2 ]] || { echo "Error: --max-lines requires an argument" >&2; exit 1; }
       MAX_LINES="$2"; shift 2 ;;
+    --max-workflow-lines)
+      [[ $# -ge 2 ]] || { echo "Error: --max-workflow-lines requires an argument" >&2; exit 1; }
+      MAX_WORKFLOW_LINES="$2"; shift 2 ;;
     --help|-h)
       usage; exit 0 ;;
     *)
@@ -158,14 +164,14 @@ else
   fi
 
   # ---------------------------------------------------------------------------
-  # Check 3: Relative links ./references/... and ./scripts/...
+  # Check 3: Relative links in SKILL.md and workflows/*.md
   # ---------------------------------------------------------------------------
   LINKS_FILE="${WORK_DIR}/links.txt"
   BROKEN_LINKS="${WORK_DIR}/broken_links.txt"
   : > "${LINKS_FILE}"
   : > "${BROKEN_LINKS}"
 
-  grep -Eo '\./(references|scripts)/[A-Za-z0-9._/-]+' "${SKILL_FILE}" 2>/dev/null \
+  grep -Eo '\./(workflows|references|scripts)/[A-Za-z0-9._/-]+' "${SKILL_FILE}" 2>/dev/null \
     | sed 's/\.$//' | sort -u > "${LINKS_FILE}" || true
 
   LINK_COUNT=0
@@ -175,15 +181,61 @@ else
     clean_rel="${rel#./}"
     target="${SKILL_DIR}/${clean_rel}"
     if [[ ! -f "${target}" ]]; then
-      printf '%s -> missing (%s)\n' "${rel}" "${target}" >> "${BROKEN_LINKS}"
+      printf 'SKILL.md: %s -> missing (%s)\n' "${rel}" "${target}" >> "${BROKEN_LINKS}"
     fi
   done < "${LINKS_FILE}"
+
+  WORKFLOWS_DIR="${SKILL_DIR}/workflows"
+  WF_COUNT=0
+  WF_MAX_OBSERVED=0
+  OVERSIZED_WF="${WORK_DIR}/oversized_wf.txt"
+  : > "${OVERSIZED_WF}"
+
+  if [[ -d "${WORKFLOWS_DIR}" ]]; then
+    while IFS= read -r wf_file; do
+      [[ -n "${wf_file}" ]] || continue
+      WF_COUNT=$((WF_COUNT + 1))
+      wf_base="$(basename "${wf_file}")"
+      wf_lines="$(awk 'END { print NR }' "${wf_file}")"
+      if [[ "${wf_lines}" -gt "${WF_MAX_OBSERVED}" ]]; then
+        WF_MAX_OBSERVED="${wf_lines}"
+      fi
+      if [[ "${wf_lines}" -gt "${MAX_WORKFLOW_LINES}" ]]; then
+        printf 'workflows/%s: %s lines (limit <= %s)\n' "${wf_base}" "${wf_lines}" "${MAX_WORKFLOW_LINES}" >> "${OVERSIZED_WF}"
+      fi
+
+      WF_LINKS="${WORK_DIR}/wf_links_${WF_COUNT}.txt"
+      grep -Eo '\.\./(references|scripts)/[A-Za-z0-9._/-]+' "${wf_file}" 2>/dev/null \
+        | sed 's/\.$//' | sort -u > "${WF_LINKS}" || true
+      while IFS= read -r rel; do
+        [[ -n "${rel}" ]] || continue
+        LINK_COUNT=$((LINK_COUNT + 1))
+        clean_rel="${rel#../}"
+        target="${SKILL_DIR}/${clean_rel}"
+        if [[ ! -f "${target}" ]]; then
+          printf 'workflows/%s: %s -> missing (%s)\n' "${wf_base}" "${rel}" "${target}" >> "${BROKEN_LINKS}"
+        fi
+      done < "${WF_LINKS}"
+    done < <(find "${WORKFLOWS_DIR}" -maxdepth 1 -type f -name '*.md' | sort)
+  fi
 
   if [[ -s "${BROKEN_LINKS}" ]]; then
     broken_count="$(wc -l < "${BROKEN_LINKS}" | tr -d ' ')"
     record_check "Relative Links" "FAIL" "${broken_count} broken link(s) out of ${LINK_COUNT} checked" "${BROKEN_LINKS}"
   else
-    record_check "Relative Links" "PASS" "All ${LINK_COUNT} relative link(s) resolved"
+    record_check "Relative Links" "PASS" "All ${LINK_COUNT} relative link(s) resolved (SKILL.md + workflows)"
+  fi
+
+  # ---------------------------------------------------------------------------
+  # Check 4: Workflow Conciseness Budget (each workflows/*.md <= MAX_WORKFLOW_LINES)
+  # ---------------------------------------------------------------------------
+  if [[ "${WF_COUNT}" -eq 0 ]]; then
+    record_check "Workflow Token Budget" "FAIL" "No workflow modules found under ${WORKFLOWS_DIR}"
+  elif [[ -s "${OVERSIZED_WF}" ]]; then
+    over_count="$(wc -l < "${OVERSIZED_WF}" | tr -d ' ')"
+    record_check "Workflow Token Budget" "FAIL" "${over_count} workflow(s) exceed ${MAX_WORKFLOW_LINES} lines" "${OVERSIZED_WF}"
+  else
+    record_check "Workflow Token Budget" "PASS" "All ${WF_COUNT} workflow(s) concise (max ${WF_MAX_OBSERVED} lines <= ${MAX_WORKFLOW_LINES})"
   fi
 fi
 

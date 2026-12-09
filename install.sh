@@ -5,13 +5,15 @@ set -euo pipefail
 # Usage:
 #   ./install.sh --target claude --scope global
 #   ./install.sh --target codex --scope project --project-dir /path/to/repo
-#   ./install.sh --target all --scope project --project-dir /path/to/repo --with-templates
+#   ./install.sh --target all --scope project --project-dir /path/to/repo --with-templates --mode solo
+#   ./install.sh --target all --scope project --project-dir /path/to/repo --with-templates --mode team
 #   ./install.sh --target all --scope global
 
 TARGET="all"
 SCOPE="global"
 PROJECT_DIR="$(pwd)"
 WITH_TEMPLATES=0
+MODE="team"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -19,13 +21,19 @@ while [[ $# -gt 0 ]]; do
     --scope|-s) SCOPE="$2"; shift 2 ;;
     --project-dir|-p) PROJECT_DIR="$2"; shift 2 ;;
     --with-templates) WITH_TEMPLATES=1; shift ;;
+    --mode|-m) MODE="$2"; shift 2 ;;
     --help|-h)
-      echo "Usage: $0 [--target antigravity|claude|codex|cursor|copilot|gemini|agents|opencode|all] [--scope global|project] [--project-dir DIR] [--with-templates]"
+      echo "Usage: $0 [--target antigravity|claude|codex|cursor|copilot|gemini|agents|opencode|all] [--scope global|project] [--project-dir DIR] [--with-templates] [--mode solo|team|enterprise]"
       exit 0
       ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
+
+case "${MODE}" in
+  solo|team|enterprise) ;;
+  *) echo "Unknown mode: ${MODE} (use solo, team, or enterprise)" >&2; exit 1 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_NAME="clean-vibe-coding"
@@ -109,9 +117,35 @@ if [[ "${WITH_TEMPLATES}" -eq 1 ]]; then
     echo "[SKIP] --with-templates only applies when --scope is 'project' (skipped for global scope)."
   else
     copy_template_if_missing "AGENTS.md" "AGENTS.md"
-    copy_template_if_missing "pull_request_template.md" ".github/PULL_REQUEST_TEMPLATE.md"
-    copy_template_if_missing "ADR_TEMPLATE.md" "docs/decisions/0000-template.md"
-    copy_template_if_missing "SECURITY_CHECKLIST.md" "docs/security-checklist.md"
-    copy_template_if_missing "ci-quality-gate.yml" ".github/workflows/clean-vibe-gate.yml"
+    if [[ "${MODE}" != "solo" ]]; then
+      copy_template_if_missing "pull_request_template.md" ".github/PULL_REQUEST_TEMPLATE.md"
+      copy_template_if_missing "ADR_TEMPLATE.md" "docs/decisions/0000-template.md"
+      copy_template_if_missing "SECURITY_CHECKLIST.md" "docs/security-checklist.md"
+      copy_template_if_missing "ci-quality-gate.yml" ".github/workflows/clean-vibe-gate.yml"
+    fi
+
+    CVC_DST="${PROJECT_DIR}/.cvcrc.json"
+    if [[ -e "${CVC_DST}" ]]; then
+      echo "[SKIP] Exists (kept unchanged) -> ${CVC_DST}"
+    else
+      STRICT_JSON="false"
+      LINTERS_JSON="true"
+      if [[ "${MODE}" == "enterprise" ]]; then
+        STRICT_JSON="true"
+      fi
+      if [[ "${MODE}" == "solo" ]]; then
+        LINTERS_JSON="false"
+      fi
+      cat > "${CVC_DST}" <<EOF
+{
+  "mode": "${MODE}",
+  "maxPrLines": 400,
+  "strict": ${STRICT_JSON},
+  "runLinters": ${LINTERS_JSON},
+  "excludePaths": []
+}
+EOF
+      echo "[OK] Created config (mode=${MODE}) -> ${CVC_DST}"
+    fi
   fi
 fi

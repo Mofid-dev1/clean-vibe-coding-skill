@@ -82,26 +82,76 @@ jobs:
               echo "Error: Missing expected scripts/validate-skill.sh in ${TMPDIR}/${dir}" >&2
               exit 1
             fi
+            if [[ ! -f "${TMPDIR}/${dir}/workflows/build-feature.md" || ! -f "${TMPDIR}/${dir}/workflows/fix-bug.md" ]]; then
+              echo "Error: Missing expected workflows/*.md in ${TMPDIR}/${dir}" >&2
+              exit 1
+            fi
             echo "[OK] Verified ${dir}"
           done
 
-      - name: Test install.sh (--with-templates non-destructive copy)
+      - name: Test install.sh (--with-templates solo & team modes + .cvcrc.json)
         run: |
           set -euo pipefail
-          TMPDIR="$(mktemp -d)"
-          trap 'rm -rf "${TMPDIR}"' EXIT
+          TMP_SOLO="$(mktemp -d)"
+          TMP_TEAM="$(mktemp -d)"
+          trap 'rm -rf "${TMP_SOLO}" "${TMP_TEAM}"' EXIT
+
+          bash install.sh --target claude --scope project --project-dir "${TMP_SOLO}" --with-templates --mode solo
+          grep -q '"mode": "solo"' "${TMP_SOLO}/.cvcrc.json"
+          if [[ -f "${TMP_SOLO}/.github/PULL_REQUEST_TEMPLATE.md" ]]; then
+            echo "Error: solo mode should not install team PR template!" >&2
+            exit 1
+          fi
+          echo "[OK] Verified --mode solo lean template installation"
 
           # Pre-create AGENTS.md with custom sentinel content to verify non-destructive skip
-          printf 'CUSTOM_SENTINEL\n' > "${TMPDIR}/AGENTS.md"
+          printf 'CUSTOM_SENTINEL\n' > "${TMP_TEAM}/AGENTS.md"
 
-          bash install.sh --target claude --scope project --project-dir "${TMPDIR}" --with-templates
+          bash install.sh --target claude --scope project --project-dir "${TMP_TEAM}" --with-templates --mode team
 
-          if [[ "$(cat "${TMPDIR}/AGENTS.md")" != "CUSTOM_SENTINEL" ]]; then
+          if [[ "$(cat "${TMP_TEAM}/AGENTS.md")" != "CUSTOM_SENTINEL" ]]; then
             echo "Error: --with-templates overwrote existing AGENTS.md!" >&2
             exit 1
           fi
-          if [[ ! -f "${TMPDIR}/.github/workflows/clean-vibe-gate.yml" ]]; then
-            echo "Error: Missing .github/workflows/clean-vibe-gate.yml after --with-templates" >&2
+          grep -q '"mode": "team"' "${TMP_TEAM}/.cvcrc.json"
+          if [[ ! -f "${TMP_TEAM}/.github/workflows/clean-vibe-gate.yml" || ! -f "${TMP_TEAM}/.github/PULL_REQUEST_TEMPLATE.md" ]]; then
+            echo "Error: Missing team templates after --with-templates --mode team" >&2
             exit 1
           fi
-          echo "[OK] Verified --with-templates non-destructive template installation"
+          echo "[OK] Verified --mode team non-destructive template installation"
+
+      - name: Test pr-health-check.sh (.cvcrc.json auto-config & CLI override)
+        run: |
+          set -euo pipefail
+          TMP_REPO="$(mktemp -d)"
+          trap 'rm -rf "${TMP_REPO}"' EXIT
+
+          git -C "${TMP_REPO}" init -q
+          git -C "${TMP_REPO}" config user.email "ci@example.com"
+          git -C "${TMP_REPO}" config user.name "CI"
+          printf '{"mode":"enterprise","maxPrLines":5,"strict":true,"excludePaths":[]}\n' > "${TMP_REPO}/.cvcrc.json"
+          printf 'init\n' > "${TMP_REPO}/app.txt"
+          git -C "${TMP_REPO}" add .
+          git -C "${TMP_REPO}" commit -qm "init"
+
+          printf '1\n2\n3\n4\n5\n6\n7\n' >> "${TMP_REPO}/app.txt"
+          if bash skills/clean-vibe-coding/scripts/pr-health-check.sh --repo-dir "${TMP_REPO}"; then
+            echo "Error: Expected FAIL when exceeding .cvcrc.json maxPrLines=5 in enterprise mode" >&2
+            exit 1
+          fi
+          bash skills/clean-vibe-coding/scripts/pr-health-check.sh --repo-dir "${TMP_REPO}" --max-lines 50 --run-linters
+          echo "[OK] Verified pr-health-check.sh .cvcrc.json loading, --run-linters, and CLI override"
+
+          # Verify AI-slop & suppression detectors catch code lines but skip markdown docs
+          printf '// @ts-ignore\n// eslint-disable-next-line\n// TODO: fix later\n' > "${TMP_REPO}/sample.ts"
+          printf 'Mentioning @ts-ignore and TODO: in docs is allowed.\n' > "${TMP_REPO}/NOTES.md"
+          git -C "${TMP_REPO}" add sample.ts NOTES.md
+          OUT="$(bash skills/clean-vibe-coding/scripts/pr-health-check.sh --repo-dir "${TMP_REPO}" --staged --max-lines 50)"
+          printf '%s\n' "${OUT}" | grep -q 'sample.ts: @ts-ignore/@ts-nocheck suppression'
+          printf '%s\n' "${OUT}" | grep -q 'sample.ts: eslint-disable suppression'
+          printf '%s\n' "${OUT}" | grep -q 'sample.ts: orphan TODO/FIXME without issue ID'
+          if printf '%s\n' "${OUT}" | grep -q 'NOTES.md:'; then
+            echo "Error: Markdown docs should not trigger code AI-slop warnings!" >&2
+            exit 1
+          fi
+          echo "[OK] Verified AI-slop & linter suppression detectors"

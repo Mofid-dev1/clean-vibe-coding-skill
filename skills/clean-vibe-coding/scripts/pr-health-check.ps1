@@ -25,10 +25,51 @@ param(
 
   [switch]$Strict,
 
+  [switch]$RunLinters,
+
   [string]$RepoDir = (Get-Location).Path
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Optional .cvcrc.json config auto-loading (explicit CLI flags always override)
+$MaxLinesProvided   = $PSBoundParameters.ContainsKey('MaxLines')
+$StrictProvided     = $PSBoundParameters.ContainsKey('Strict')
+$RunLintersProvided = $PSBoundParameters.ContainsKey('RunLinters')
+$ConfigLabel        = ''
+$ExcludePaths       = @()
+$CvcConfigPath      = Join-Path $RepoDir '.cvcrc.json'
+
+if (Test-Path -LiteralPath $CvcConfigPath -PathType Leaf) {
+  try {
+    $cfg = Get-Content -LiteralPath $CvcConfigPath -Raw | ConvertFrom-Json
+    $cfgMode = if ($null -ne $cfg.mode -and -not [string]::IsNullOrWhiteSpace([string]$cfg.mode)) {
+      ([string]$cfg.mode).Trim().ToLowerInvariant()
+    } else {
+      'solo'
+    }
+    if (-not $MaxLinesProvided -and $null -ne $cfg.maxPrLines) {
+      $parsedMax = 0
+      if ([int]::TryParse([string]$cfg.maxPrLines, [ref]$parsedMax) -and $parsedMax -ge 1) {
+        $MaxLines = $parsedMax
+      }
+    }
+    if (-not $StrictProvided) {
+      if ($cfg.strict -eq $true -or $cfgMode -eq 'enterprise') {
+        $Strict = [switch]::Present
+      }
+    }
+    if (-not $RunLintersProvided -and $cfg.runLinters -eq $true) {
+      $RunLinters = [switch]::Present
+    }
+    if ($null -ne $cfg.excludePaths) {
+      $ExcludePaths = @($cfg.excludePaths | ForEach-Object { ([string]$_ -replace '\\', '/').TrimStart('./') } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
+    $ConfigLabel = ".cvcrc.json (mode=$cfgMode)"
+  } catch {
+    Write-Warning "Could not parse ${CvcConfigPath}: $($_.Exception.Message)"
+  }
+}
 
 if ($MaxLines -lt 1) {
   Write-Error "MaxLines must be a positive integer."
@@ -237,7 +278,15 @@ foreach ($line in $NumStatLines) {
   $NumStatByPath[$filePath] = @{ Added = $added; Removed = $removed }
 
   $base = Get-BaseFileName $filePath
-  if ($Lockfiles -contains $base) {
+  $normPath = ($filePath -replace '\\', '/').TrimStart('./')
+  $isExcluded = $false
+  foreach ($prefix in $ExcludePaths) {
+    if ($normPath -eq $prefix -or $normPath.StartsWith("$prefix/") -or $normPath.StartsWith($prefix)) {
+      $isExcluded = $true
+      break
+    }
+  }
+  if (($Lockfiles -contains $base) -or $isExcluded) {
     $LockfilesSkipped++
   } else {
     $TotalAdded += $added
@@ -425,6 +474,27 @@ foreach ($line in $UnifiedLines) {
     if ($CurrentFile -imatch '\.(ts|tsx)$' -and $content -match ':\s*any\b') {
       $RiskyFindings.Add("$($CurrentFile): TypeScript ': any'")
     }
+    if ($CurrentFile -imatch '\.(ts|tsx)$' -and $content -match '\bas\s+any\b') {
+      $RiskyFindings.Add("$($CurrentFile): TypeScript 'as any'")
+    }
+    if ($content -match '@ts-(ignore|nocheck)\b') {
+      $RiskyFindings.Add("$($CurrentFile): @ts-ignore/@ts-nocheck suppression")
+    }
+    if ($content -match '\beslint-disable\b') {
+      $RiskyFindings.Add("$($CurrentFile): eslint-disable suppression")
+    }
+    if ($CurrentFile -imatch '\.dart$' -and $content -match '//\s*ignore(_for_file)?:') {
+      $RiskyFindings.Add("$($CurrentFile): Dart // ignore suppression")
+    }
+    if ($CurrentFile -imatch '\.py$' -and $content -match '#\s*(type:\s*ignore|noqa)\b') {
+      $RiskyFindings.Add("$($CurrentFile): Python # type: ignore / # noqa suppression")
+    }
+    if ($content -match '\b(TODO|FIXME)\b' -and $content -notmatch '\b(TODO|FIXME)\s*\(\s*(#[0-9]+|[A-Z][A-Z0-9]+-[0-9]+)\s*\)') {
+      $RiskyFindings.Add("$($CurrentFile): orphan TODO/FIXME without issue ID")
+    }
+    if ($content -match '^(\t{4,}| {16,})\S') {
+      $RiskyFindings.Add("$($CurrentFile): deep nesting (>= 4 levels)")
+    }
   }
 }
 
@@ -512,10 +582,106 @@ if ($WeakenedTests.Count -gt 0) {
 }
 
 # -----------------------------------------------------------------------------
+# Check 7: Optional Auto-Detected Stack Linters / Typecheckers (-RunLinters)
+# -----------------------------------------------------------------------------
+if ($RunLinters) {
+  $LinterFailures = [System.Collections.Generic.List[string]]::new()
+  $LinterWarnings = [System.Collections.Generic.List[string]]::new()
+  $LinterPassed   = [System.Collections.Generic.List[string]]::new()
+
+  function Invoke-StackTool {
+    param([string]$Label, [string]$Exe, [string[]]$ToolArgs)
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      Push-Location $RepoDir
+      try {
+        $out = & $Exe @ToolArgs 2>&1
+        $ec = $LASTEXITCODE
+      } finally {
+        Pop-Location
+      }
+    } finally {
+      $ErrorActionPreference = $prevPref
+    }
+    if ($ec -eq 0) {
+      $LinterPassed.Add($Label)
+    } else {
+      $snippet = (($out | Select-Object -First 3) -join ' | ').Trim()
+      if ([string]::IsNullOrWhiteSpace($snippet)) { $snippet = "exit $ec" }
+      $LinterFailures.Add("$Label failed: $snippet")
+    }
+  }
+
+  $hasTs = Test-Path -LiteralPath (Join-Path $RepoDir 'tsconfig.json') -PathType Leaf
+  if ($hasTs) {
+    $localTsc = Join-Path $RepoDir 'node_modules\.bin\tsc.cmd'
+    if (-not (Test-Path -LiteralPath $localTsc -PathType Leaf)) {
+      $localTsc = Join-Path $RepoDir 'node_modules\.bin\tsc'
+    }
+    if (Test-Path -LiteralPath $localTsc -PathType Leaf) {
+      Invoke-StackTool -Label 'tsc --noEmit' -Exe $localTsc -ToolArgs @('--noEmit')
+    } else {
+      $LinterWarnings.Add('tsconfig.json detected but local node_modules/.bin/tsc not installed (skipped)')
+    }
+  }
+
+  $hasDart = Test-Path -LiteralPath (Join-Path $RepoDir 'pubspec.yaml') -PathType Leaf
+  if ($hasDart) {
+    $dartCmd = Get-Command dart -ErrorAction SilentlyContinue
+    if ($dartCmd) {
+      Invoke-StackTool -Label 'dart analyze' -Exe $dartCmd.Source -ToolArgs @('analyze')
+    } else {
+      $LinterWarnings.Add('pubspec.yaml detected but dart not found on PATH (skipped)')
+    }
+  }
+
+  $hasPy = (Test-Path -LiteralPath (Join-Path $RepoDir 'pyproject.toml') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $RepoDir 'requirements.txt') -PathType Leaf)
+  if ($hasPy) {
+    $ruffCmd = Get-Command ruff -ErrorAction SilentlyContinue
+    if ($ruffCmd) {
+      Invoke-StackTool -Label 'ruff check .' -Exe $ruffCmd.Source -ToolArgs @('check', '.')
+    } else {
+      $LinterWarnings.Add('Python manifest detected but ruff not found on PATH (skipped)')
+    }
+  }
+
+  $hasGo = Test-Path -LiteralPath (Join-Path $RepoDir 'go.mod') -PathType Leaf
+  if ($hasGo) {
+    $goCmd = Get-Command go -ErrorAction SilentlyContinue
+    if ($goCmd) {
+      Invoke-StackTool -Label 'go vet ./...' -Exe $goCmd.Source -ToolArgs @('vet', './...')
+    } else {
+      $LinterWarnings.Add('go.mod detected but go not found on PATH (skipped)')
+    }
+  }
+
+  if ($LinterFailures.Count -gt 0) {
+    Add-Result -Name 'Stack Linters' -Status 'FAIL' `
+      -Summary "$($LinterFailures.Count) stack linter(s) failed" `
+      -Details ($LinterFailures.ToArray() + $LinterWarnings.ToArray())
+  } elseif ($LinterWarnings.Count -gt 0 -and $LinterPassed.Count -eq 0) {
+    Add-Result -Name 'Stack Linters' -Status 'WARN' `
+      -Summary "Detected stack tool(s) unavailable on PATH" `
+      -Details $LinterWarnings.ToArray()
+  } elseif ($LinterPassed.Count -gt 0) {
+    Add-Result -Name 'Stack Linters' -Status 'PASS' `
+      -Summary ("Passed: " + ($LinterPassed -join ', ')) `
+      -Details $LinterWarnings.ToArray()
+  } else {
+    Add-Result -Name 'Stack Linters' -Status 'PASS' `
+      -Summary "No supported language manifest detected (skipped)"
+  }
+}
+
+# -----------------------------------------------------------------------------
 # Render Report
 # -----------------------------------------------------------------------------
 Write-Host ""
 Write-Host "=== Clean Vibe Coding -- PR Health Check ==="
+if (-not [string]::IsNullOrWhiteSpace($ConfigLabel)) {
+  Write-Host "Config   : $ConfigLabel"
+}
 Write-Host "Mode     : $ModeLabel"
 Write-Host "Files    : $($ChangedFiles.Count) changed (+$TotalAdded / -$TotalRemoved lines, excluding lockfiles)"
 Write-Host ""

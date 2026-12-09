@@ -4,7 +4,8 @@
 .EXAMPLE
   .\install.ps1 -Target claude -Scope global
   .\install.ps1 -Target codex -Scope project -ProjectDir "C:\path\to\repo"
-  .\install.ps1 -Target all -Scope project -ProjectDir "C:\path\to\repo" -WithTemplates
+  .\install.ps1 -Target all -Scope project -ProjectDir "C:\path\to\repo" -WithTemplates -Mode solo
+  .\install.ps1 -Target all -Scope project -ProjectDir "C:\path\to\repo" -WithTemplates -Mode team
   .\install.ps1 -Target all -Scope global
 #>
 param(
@@ -16,7 +17,10 @@ param(
 
   [string]$ProjectDir = (Get-Location).Path,
 
-  [switch]$WithTemplates
+  [switch]$WithTemplates,
+
+  [ValidateSet('solo', 'team', 'enterprise')]
+  [string]$Mode = 'team'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -78,12 +82,16 @@ if ($WithTemplates) {
   } else {
     $TemplatesDir = Join-Path $PSScriptRoot 'templates'
     $TemplateMappings = @(
-      @{ Source = 'AGENTS.md';                Dest = 'AGENTS.md' },
-      @{ Source = 'pull_request_template.md'; Dest = '.github\PULL_REQUEST_TEMPLATE.md' },
-      @{ Source = 'ADR_TEMPLATE.md';          Dest = 'docs\decisions\0000-template.md' },
-      @{ Source = 'SECURITY_CHECKLIST.md';    Dest = 'docs\security-checklist.md' },
-      @{ Source = 'ci-quality-gate.yml';      Dest = '.github\workflows\clean-vibe-gate.yml' }
+      @{ Source = 'AGENTS.md'; Dest = 'AGENTS.md' }
     )
+    if ($Mode -ne 'solo') {
+      $TemplateMappings += @(
+        @{ Source = 'pull_request_template.md'; Dest = '.github\PULL_REQUEST_TEMPLATE.md' },
+        @{ Source = 'ADR_TEMPLATE.md';          Dest = 'docs\decisions\0000-template.md' },
+        @{ Source = 'SECURITY_CHECKLIST.md';    Dest = 'docs\security-checklist.md' },
+        @{ Source = 'ci-quality-gate.yml';      Dest = '.github\workflows\clean-vibe-gate.yml' }
+      )
+    }
 
     foreach ($Map in $TemplateMappings) {
       $SrcFile = Join-Path $TemplatesDir $Map.Source
@@ -101,6 +109,18 @@ if ($WithTemplates) {
       New-Item -ItemType Directory -Force -Path $DstParent | Out-Null
       Copy-Item -LiteralPath $SrcFile -Destination $DstFile
       Write-Host "[OK] Copied template -> $DstFile"
+    }
+
+    # Generate .cvcrc.json tailored to -Mode (non-destructive)
+    $CvcConfigDst = Join-Path $ProjectDir '.cvcrc.json'
+    if (Test-Path -LiteralPath $CvcConfigDst) {
+      Write-Host "[SKIP] Exists (kept unchanged) -> $CvcConfigDst"
+    } else {
+      $strictJson = if ($Mode -eq 'enterprise') { 'true' } else { 'false' }
+      $lintersJson = if ($Mode -eq 'solo') { 'false' } else { 'true' }
+      $cvcJson = "{`n  `"mode`": `"$Mode`",`n  `"maxPrLines`": 400,`n  `"strict`": $strictJson,`n  `"runLinters`": $lintersJson,`n  `"excludePaths`": []`n}`n"
+      [System.IO.File]::WriteAllText($CvcConfigDst, $cvcJson, (New-Object System.Text.UTF8Encoding($false)))
+      Write-Host "[OK] Created config (mode=$Mode) -> $CvcConfigDst"
     }
   }
 }

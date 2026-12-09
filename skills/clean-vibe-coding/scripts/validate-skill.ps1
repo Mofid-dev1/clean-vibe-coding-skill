@@ -4,18 +4,21 @@
 .DESCRIPTION
   Runs automated validation checks on the clean-vibe-coding skill package:
     1. SKILL.md exists and starts with valid YAML frontmatter containing name: and description:
-    2. SKILL.md stays concise (<= 220 lines by default) for progressive disclosure
-    3. Every relative link ./references/... and ./scripts/... in SKILL.md resolves to an existing file
-    4. Every .sh file has strict Unix LF line endings (zero CR / 0x0D bytes)
+    2. SKILL.md stays concise (<= 120 lines by default) for token-efficient auto-routing
+    3. Every relative link in SKILL.md (./workflows|references|scripts/...) and workflows/*.md (../references|scripts/...) resolves
+    4. Every workflow file under workflows/*.md stays concise (<= 90 lines by default)
+    5. Every .sh file has strict Unix LF line endings (zero CR / 0x0D bytes)
   Exits 0 if all checks pass, 1 on any failure.
 .EXAMPLE
   .\validate-skill.ps1
-  .\validate-skill.ps1 -SkillDir "C:\path\to\skills\clean-vibe-coding" -MaxLines 220
+  .\validate-skill.ps1 -SkillDir "C:\path\to\skills\clean-vibe-coding" -MaxLines 120
 #>
 param(
   [string]$SkillDir = (Split-Path -Parent $PSScriptRoot),
 
-  [int]$MaxLines = 220
+  [int]$MaxLines = 120,
+
+  [int]$MaxWorkflowLines = 90
 )
 
 $ErrorActionPreference = 'Stop'
@@ -134,9 +137,9 @@ if ($Lines.Count -gt 0) {
   }
 
   # ---------------------------------------------------------------------------
-  # Check 3: Relative links ./references/... and ./scripts/...
+  # Check 3: Relative links in SKILL.md and workflows/*.md
   # ---------------------------------------------------------------------------
-  $linkMatches = [regex]::Matches($RawContent, '\./(?:references|scripts)/[A-Za-z0-9._/\-]+')
+  $linkMatches = [regex]::Matches($RawContent, '\./(?:workflows|references|scripts)/[A-Za-z0-9._/\-]+')
   $uniqueLinks = [System.Collections.Generic.List[string]]::new()
   $seenLinks = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
@@ -155,17 +158,74 @@ if ($Lines.Count -gt 0) {
     $cleanRel = $rel.TrimStart('.').TrimStart('/') -replace '/', [System.IO.Path]::DirectorySeparatorChar
     $targetPath = Join-Path $SkillDir $cleanRel
     if (-not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {
-      $brokenLinks.Add("$rel -> missing ($targetPath)")
+      $brokenLinks.Add("SKILL.md: $rel -> missing ($targetPath)")
     }
   }
 
+  # Also check ../references/... and ../scripts/... links inside workflows/*.md
+  $WorkflowsDir = Join-Path $SkillDir 'workflows'
+  $WorkflowFiles = @()
+  $wfLinkCount = 0
+  if (Test-Path -LiteralPath $WorkflowsDir -PathType Container) {
+    $WorkflowFiles = @(Get-ChildItem -Path $WorkflowsDir -Filter '*.md' -File | Sort-Object Name)
+    foreach ($wf in $WorkflowFiles) {
+      $wfRaw = [System.IO.File]::ReadAllText($wf.FullName)
+      $wfMatches = [regex]::Matches($wfRaw, '\.\./(?:references|scripts)/[A-Za-z0-9._/\-]+')
+      $seenWf = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+      foreach ($m in $wfMatches) {
+        $rel = $m.Value.TrimEnd('.')
+        if ($rel -match '^([^#]+)#') { $rel = $Matches[1] }
+        if ($seenWf.Add($rel)) {
+          $wfLinkCount++
+          $cleanRel = $rel.Substring(3) -replace '/', [System.IO.Path]::DirectorySeparatorChar
+          $targetPath = Join-Path $SkillDir $cleanRel
+          if (-not (Test-Path -LiteralPath $targetPath -PathType Leaf)) {
+            $brokenLinks.Add("workflows/$($wf.Name): $rel -> missing ($targetPath)")
+          }
+        }
+      }
+    }
+  }
+
+  $totalCheckedLinks = $uniqueLinks.Count + $wfLinkCount
   if ($brokenLinks.Count -gt 0) {
     Add-CheckResult -Name 'Relative Links' -Status 'FAIL' `
-      -Summary "$($brokenLinks.Count) broken link(s) out of $($uniqueLinks.Count) checked" `
+      -Summary "$($brokenLinks.Count) broken link(s) out of $totalCheckedLinks checked" `
       -Details $brokenLinks.ToArray()
   } else {
     Add-CheckResult -Name 'Relative Links' -Status 'PASS' `
-      -Summary "All $($uniqueLinks.Count) relative link(s) resolved"
+      -Summary "All $totalCheckedLinks relative link(s) resolved (SKILL.md + workflows)"
+  }
+
+  # ---------------------------------------------------------------------------
+  # Check 4: Workflow Conciseness Budget (each workflows/*.md <= MaxWorkflowLines)
+  # ---------------------------------------------------------------------------
+  if ($WorkflowFiles.Count -eq 0) {
+    Add-CheckResult -Name 'Workflow Token Budget' -Status 'FAIL' `
+      -Summary "No workflow modules found under $WorkflowsDir"
+  } else {
+    $oversizedWf = [System.Collections.Generic.List[string]]::new()
+    $maxObservedWf = 0
+    foreach ($wf in $WorkflowFiles) {
+      $wfLines = @(([System.IO.File]::ReadAllText($wf.FullName)) -split "`r?`n")
+      if ($wfLines.Count -gt 0 -and $wfLines[$wfLines.Count - 1] -eq '') {
+        $wfCount = $wfLines.Count - 1
+      } else {
+        $wfCount = $wfLines.Count
+      }
+      if ($wfCount -gt $maxObservedWf) { $maxObservedWf = $wfCount }
+      if ($wfCount -gt $MaxWorkflowLines) {
+        $oversizedWf.Add("workflows/$($wf.Name): $wfCount lines (limit <= $MaxWorkflowLines)")
+      }
+    }
+    if ($oversizedWf.Count -gt 0) {
+      Add-CheckResult -Name 'Workflow Token Budget' -Status 'FAIL' `
+        -Summary "$($oversizedWf.Count) workflow(s) exceed $MaxWorkflowLines lines" `
+        -Details $oversizedWf.ToArray()
+    } else {
+      Add-CheckResult -Name 'Workflow Token Budget' -Status 'PASS' `
+        -Summary "All $($WorkflowFiles.Count) workflow(s) concise (max $maxObservedWf lines <= $MaxWorkflowLines)"
+    }
   }
 }
 
